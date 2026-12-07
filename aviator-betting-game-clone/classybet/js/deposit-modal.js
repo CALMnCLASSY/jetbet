@@ -146,9 +146,7 @@
     }
 
     function tierCard(t, selectable) {
-        const priceLine = t.exact
-            ? `<div class="dm-tier-price">${fmt(t.amount, t.currency)}</div>`
-            : `<div class="dm-tier-price">≈ ${fmt(t.amount, t.currency)}</div><div class="dm-tier-note">pay USD at checkout</div>`;
+        const priceLine = `<div class="dm-tier-price">${t.exact ? '' : '≈ '}${fmt(t.amount, t.currency)}</div>`;
         return `
             <div class="dm-tier${state.selectedTier === t.id ? ' dm-sel' : ''}" data-tier="${selectable ? t.id : ''}">
                 <div class="dm-tier-usd">${t.label}</div>
