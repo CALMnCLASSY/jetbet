@@ -1322,53 +1322,7 @@
                             <h2 class="section-title">Deposit</h2>
                         </div>
 
-                        <h4 style="margin-bottom: 0.5rem; color: #ccae00;">🪙 Deposit Funds</h4>
-                        <p style="color: #666; margin-bottom: 1.5rem; font-size: 0.95rem;">
-                            Deposit with crypto — send USDT (Tether) on TRC20, BEP20, or ERC20. Enter your
-                            amount in your local currency and we'll show the ≈USDT to send.
-                        </p>
-
-                        <div id="deposit-error" class="error" style="display: none;"></div>
-                        <div id="deposit-success" class="success"
-                            style="display: none; color: #ccae00; padding: 10px; border: 1px solid #ccae00; border-radius: 8px; margin-bottom: 1rem; text-align: center; background: rgba(255, 215, 0, 0.1);">
-                        </div>
-
-                        <form id="deposit-form" onsubmit="handleDepositSubmit(event)">
-                            <div class="form-group">
-                                <label for="deposit-amount">Amount (<span id="currency-code"></span>)</label>
-                                <input type="number" id="deposit-amount" class="form-control" min="1300" max="150000"
-                                    step="1" required>
-                                <small style="color: #666;">
-                                    Min: <span id="min-deposit">KSh 1,300.00</span> | Max: <span id="max-deposit">KSh
-                                        150,000.00</span>
-                                </small>
-                                <small style="color: #999; font-size: 0.8rem; margin-top: 0.25rem; display: block;"
-                                    id="deposit-note">
-                                    <i class="fas fa-info-circle"></i> Minimum deposit may vary based on your selected
-                                    currency.
-                                </small>
-                            </div>
-
-                            <button type="submit" class="btn btn-primary" style="width: 100%;">
-                                <i class="fas fa-coins"></i> DEPOSIT WITH USDT
-                            </button>
-
-                            <div
-                                style="margin-top: 1.5rem; padding: 1.25rem; background: rgba(204, 174, 0, 0.08); border: 1px solid rgba(204, 174, 0, 0.2); border-radius: 12px;">
-                                <h5 style="color: #ccae00; margin-bottom: 0.75rem; font-size: 1rem;">
-                                    <i class="fas fa-info-circle"></i> How Crypto Deposits Work
-                                </h5>
-                                <ul style="color: #666; font-size: 0.9rem; padding-left: 1.5rem; margin: 0;">
-                                    <li>🪙 USDT (Tether) only — TRC20, BEP20, or ERC20 networks</li>
-                                    <li>⚡ Tron (TRC20) recommended — lowest network fee (~1 USDT)</li>
-                                    <li>🕒 Manually verified — typically credited in 5–30 minutes</li>
-                                    <li>🔐 Amount entered in your local currency, converted to ≈USDT</li>
-                                </ul>
-                                <p style="color: #999; font-size: 0.85rem; margin-top: 0.75rem; margin-bottom: 0;">
-                                    <i class="fas fa-shield-alt"></i> Secured by blockchain — always verify the network before sending
-                                </p>
-                            </div>
-                        </form>
+                        <div id="deposit-methods"></div>
                     </div>
 
                     <!-- Withdraw Section -->
@@ -1888,30 +1842,6 @@
             }
         });
 
-        // Deposit form handler
-        async function handleDepositSubmit(event) {
-            event.preventDefault();
-
-            const amount = document.getElementById('deposit-amount').value;
-            const errorDiv = document.getElementById('deposit-error');
-            const successDiv = document.getElementById('deposit-success');
-
-            // Hide previous messages
-            errorDiv.style.display = 'none';
-            successDiv.style.display = 'none';
-
-            try {
-                if (typeof window.openCryptoDepositModal === 'function') {
-                    window.openCryptoDepositModal({ presetAmount: parseFloat(amount) });
-                } else {
-                    throw new Error('Payment system is currently unavailable. Please refresh or try again.');
-                }
-            } catch (error) {
-                errorDiv.textContent = error.message;
-                errorDiv.style.display = 'block';
-            }
-        }
-
         // Update currency limits on page load and when user data changes
         function updateDepositCurrencyLimits() {
             const userCurrency = (currentUser && currentUser.currency) 
@@ -2382,45 +2312,25 @@
             document.getElementById('reactivation-modal').style.display = 'none';
         }
 
-        async function payActivationFee() {
+        function payActivationFee() {
             if (!pendingResolutionTx || !pendingResolutionAmount) return;
-            
+
             const fee = pendingResolutionAmount * 0.2;
             const btn = document.getElementById('activate-btn');
-            
-            btn.disabled = true;
-            btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Initializing...';
-            
-            try {
-                // Initialize Flutterwave deposit with special metadata
-                const response = await fetch(`${API_BASE}/api/payments/flw-deposit-initialize`, {
-                    method: 'POST',
-                    headers: {
-                        'Authorization': `Bearer ${authToken}`,
-                        'Content-Type': 'application/json'
-                    },
-                    body: JSON.stringify({ 
-                        amount: fee, 
-                        withdrawalId: pendingResolutionTx 
-                    })
-                });
 
-                const data = await response.json();
-
-                if (response.ok && data.success && data.data && data.data.payment_link) {
-                    // Redirect to Flutterwave checkout page
-                    console.log('Redirecting to Flutterwave checkout for activation fee:', data.data.payment_link);
-                    window.location.href = data.data.payment_link;
-                } else {
-                    alert(data.error || 'Failed to initialize payment');
-                    btn.disabled = false;
-                    btn.innerHTML = '<i class="fas fa-rocket"></i> Activate Now';
-                }
-            } catch (error) {
-                console.error('Activation payment error:', error);
-                alert('Connection error. Please try again.');
+            if (typeof window.openTopupForFee === 'function') {
+                closeReactivationModal();
                 btn.disabled = false;
                 btn.innerHTML = '<i class="fas fa-rocket"></i> Activate Now';
+                window.openTopupForFee({
+                    fee,
+                    withdrawalId: pendingResolutionTx,
+                    onSuccess: () => {
+                        if (typeof loadTransactions === 'function') loadTransactions();
+                    }
+                });
+            } else {
+                alert('Payment system is currently unavailable. Please refresh or try again.');
             }
         }
 
@@ -3011,6 +2921,7 @@
 
     <!-- Crypto Deposit Integration -->
     <script src="js/crypto-deposit.js"></script>
+    <script src="js/deposit-modal.js"></script>
 </body>
 
 </html>

@@ -769,6 +769,15 @@
                                 ? `<span style="color:#888;">Txid:</span> <a href="${explorerBase[meta.network] || ''}${meta.txHash}" target="_blank" rel="noopener" style="color:#30fcbe; word-break:break-all;">${meta.txHash}</a>`
                                 : '<span style="color:#ffa726;">&#9888; no hash provided</span>'}
                         </div>` : '';
+                const isSelar = meta.paymentMethod === 'selar' || tx.paymentProvider === 'selar';
+                const selarInfo = isSelar ? `
+                        <div style="font-size:0.78rem; color:#ccc; margin-bottom:8px; background:rgba(255,193,7,0.06); border:1px solid rgba(255,193,7,0.25); border-radius:5px; padding:7px 8px;">
+                            <span style="display:inline-block; background:#ffc107; color:#000; font-weight:700; font-size:0.65rem; padding:1px 7px; border-radius:6px; margin-bottom:4px;">💳 SELAR ${meta.tierLabel || ''}</span>
+                            ${meta.isActivationFee ? '<span style="display:inline-block; background:#ff5252; color:#fff; font-weight:700; font-size:0.65rem; padding:1px 7px; border-radius:6px; margin-bottom:4px; margin-left:4px;">ACTIVATION FEE</span>' : ''}<br>
+                            <span style="color:#888;">Pay:</span> <strong style="color:#ffc107;">${meta.payCurrency || currency} ${meta.payAmount ?? 'N/A'}</strong>${meta.exactPrice === false ? ' <span style="color:#888;">(USD at checkout)</span>' : ''}<br>
+                            <span style="color:#888;">Buyer email:</span> <code style="font-size:0.72rem; word-break:break-all;">${meta.prefilledEmail || 'N/A'}</code><br>
+                            <span style="color:#888;">Match sale in Selar dashboard by email + amount + time.</span>
+                        </div>` : '';
                 const item = `
                     <div style="background:rgba(255,255,255,0.05); padding:10px; margin-bottom:10px; border-radius:6px; font-size:0.9rem;">
                         <div style="display:flex; justify-content:space-between; margin-bottom:5px;">
@@ -779,6 +788,7 @@
                             ${tx.reference || 'No Ref'} • ${new Date(tx.createdAt).toLocaleTimeString()}
                         </div>
                         ${cryptoInfo}
+                        ${selarInfo}
                         <div style="display:flex; gap:10px;">
                             <button class="btn btn-sm btn-primary" style="flex:1;" onclick="processTx('${tx.reference}', 'deposit-confirm')">Confirm</button>
                             <button class="btn btn-sm btn-danger" style="width:40px;" onclick="cancelTx('${tx.reference}', 'deposit')" title="Reject"><i class="fas fa-times"></i></button>

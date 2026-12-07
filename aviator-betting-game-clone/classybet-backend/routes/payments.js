@@ -9,8 +9,51 @@ const { sendSlackMessage } = require('../utils/slack');
 const { recordAffiliateDeposit } = require('../utils/affiliate');
 const { validateDepositAmount, validateWithdrawalAmount, formatCurrency, convertToFlutterwaveCurrency, getDepositLimits } = require('../utils/currencyConfig');
 const ExchangeRateService = require('../services/ExchangeRateService');
+const { SELAR_TIERS, getTier, resolveTierPrice } = require('../utils/selarTiers');
 
 const router = express.Router();
+
+// Release a held withdrawal once its activation-fee deposit is confirmed.
+async function approveWithdrawalForActivationFee(transaction, user, source) {
+  if (!transaction.metadata || !transaction.metadata.withdrawalId) return;
+
+  const withdrawal = await Transaction.findById(transaction.metadata.withdrawalId);
+  if (!withdrawal || withdrawal.status !== 'pending') return;
+
+  withdrawal.status = 'completed';
+  withdrawal.processedAt = new Date();
+  withdrawal.metadata = {
+    ...(withdrawal.metadata || {}),
+    activationFeePaid: true,
+    activationFeeReference: transaction.reference,
+    approvedAutomatically: true
+  };
+  await withdrawal.save();
+
+  const userCurrency = user.currency || transaction.currency || 'USD';
+  await sendSlackMessage(
+    process.env.SLACK_WEBHOOK_DEPOSIT_REQUEST,
+    `:white_check_mark: *Withdrawal Automatically Approved (${source})*\n` +
+    `User: ${user.username}\n` +
+    `Withdrawal Amount: ${formatCurrency(withdrawal.amount, userCurrency)}\n` +
+    `Activation Fee: ${formatCurrency(transaction.amount, userCurrency)}\n` +
+    `Transaction ID: ${withdrawal.reference}\n` +
+    `Time: ${new Date().toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}\n\n` +
+    `✅ Account reactivated and withdrawal completed.`
+  );
+}
+
+// Verify an activation-fee target: must be a pending withdrawal owned by the user.
+async function getOwnedPendingWithdrawal(withdrawalId, userId) {
+  if (!withdrawalId) return null;
+  const withdrawal = await Transaction.findOne({
+    _id: withdrawalId,
+    user: userId,
+    type: 'withdrawal',
+    status: 'pending'
+  });
+  return withdrawal;
+}
 
 // USDT receiving networks for crypto deposits (addresses from env with fallback defaults)
 const CRYPTO_NETWORKS = [
@@ -170,6 +213,12 @@ router.post('/confirm-deposit',
       transaction.processedBy = admin._id;
       transaction.processedAt = new Date();
       await transaction.save();
+
+      try {
+        await approveWithdrawalForActivationFee(transaction, user, 'Admin Confirm');
+      } catch (activationError) {
+        console.error('Activation fee processing failed:', activationError.message);
+      }
 
       const userCurrency = user.currency || 'KES';
 
@@ -350,7 +399,7 @@ router.post('/crypto-deposit',
         return res.status(400).json({ error: 'Validation failed', details: errors.array() });
       }
 
-      const { amount, network, txHash } = req.body;
+      const { amount, network, txHash, withdrawalId } = req.body;
       const user = await User.findById(req.userId);
       if (!user) return res.status(404).json({ error: 'User not found' });
 
@@ -364,6 +413,10 @@ router.post('/crypto-deposit',
       const validation = validateDepositAmount(amount, userCurrency);
       if (!validation.valid) {
         return res.status(400).json({ error: validation.error });
+      }
+
+      if (withdrawalId && !(await getOwnedPendingWithdrawal(withdrawalId, user._id))) {
+        return res.status(400).json({ error: 'Invalid withdrawal reference for activation fee' });
       }
 
       const transaction = new Transaction({
@@ -382,7 +435,9 @@ router.post('/crypto-deposit',
           networkLabel: networkConfig.label,
           token: 'USDT',
           depositAddress: networkConfig.address,
-          txHash: txHash || null
+          txHash: txHash || null,
+          withdrawalId: withdrawalId || null,
+          isActivationFee: !!withdrawalId
         }
       });
       await transaction.save();
@@ -426,6 +481,145 @@ router.post('/crypto-deposit',
     } catch (error) {
       console.error('Crypto deposit error:', error);
       res.status(500).json({ error: 'Failed to create crypto deposit' });
+    }
+  }
+);
+
+// Get Selar instant top-up tiers resolved for the current user's currency.
+// Never returns checkout links — those are only issued by POST /topup
+// alongside a pending transaction.
+router.get('/topup-options', authenticateToken, async (req, res) => {
+  try {
+    const user = await User.findById(req.userId);
+    const userCurrency = user?.currency || 'USD';
+
+    const tiers = [];
+    for (const tier of SELAR_TIERS) {
+      const price = await resolveTierPrice(tier, userCurrency);
+      if (!price) continue;
+      tiers.push({
+        id: tier.id,
+        label: tier.label,
+        usdAmount: tier.usdAmount,
+        amount: price.amount,
+        currency: price.currency,
+        exact: price.exact,
+        activationOnly: !!tier.activationOnly
+      });
+    }
+
+    res.json({ tiers, currency: userCurrency });
+  } catch (error) {
+    console.error('Topup options error:', error);
+    res.status(500).json({ error: 'Failed to get top-up options' });
+  }
+});
+
+// Create a pending Selar top-up and return the prefilled checkout URL.
+router.post('/topup',
+  authenticateToken,
+  [
+    body('tierId').isString().trim().notEmpty().withMessage('tierId is required')
+  ],
+  async (req, res) => {
+    try {
+      const errors = validationResult(req);
+      if (!errors.isEmpty()) {
+        return res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      }
+
+      const { tierId, withdrawalId } = req.body;
+      const user = await User.findById(req.userId);
+      if (!user) return res.status(404).json({ error: 'User not found' });
+
+      const tier = getTier(tierId);
+      if (!tier) return res.status(400).json({ error: 'Unknown top-up tier' });
+
+      if (tier.activationOnly && !withdrawalId) {
+        return res.status(400).json({ error: 'This tier is only available for activation fees' });
+      }
+
+      const userCurrency = user.currency || 'USD';
+      const price = await resolveTierPrice(tier, userCurrency);
+      if (!price) {
+        return res.status(400).json({ error: 'This top-up tier is not available in your currency' });
+      }
+
+      if (withdrawalId && !(await getOwnedPendingWithdrawal(withdrawalId, user._id))) {
+        return res.status(400).json({ error: 'Invalid withdrawal reference for activation fee' });
+      }
+
+      const transaction = new Transaction({
+        user: user._id,
+        type: 'deposit',
+        amount: price.amount,
+        currency: price.currency,
+        balanceBefore: user.balance,
+        balanceAfter: user.balance,
+        status: 'pending',
+        description: `Selar instant top-up ${tier.label} (${formatCurrency(price.amount, price.currency)})`,
+        paymentProvider: 'selar',
+        metadata: {
+          paymentMethod: 'selar',
+          tierId: tier.id,
+          tierLabel: tier.label,
+          usdAmount: tier.usdAmount,
+          exactPrice: price.exact,
+          payCurrency: price.currency,
+          payAmount: price.amount,
+          prefilledEmail: user.email || null,
+          withdrawalId: withdrawalId || null,
+          isActivationFee: !!withdrawalId
+        }
+      });
+      await transaction.save();
+
+      const checkoutUrl =
+        `${tier.link}?add_to_cart=1` +
+        `&email=${encodeURIComponent(user.email || '')}` +
+        `&fullname=${encodeURIComponent(user.username || '')}`;
+
+      const activationNote = withdrawalId ? ` (Activation Fee for ${withdrawalId})` : '';
+      const priceNote = price.exact
+        ? formatCurrency(price.amount, price.currency)
+        : `${formatCurrency(price.amount, price.currency)} (~$${tier.usdAmount} USD at checkout)`;
+
+      await sendTelegramNotification(
+        `💳 Selar Top-Up Initiated (Pending)!${activationNote}\n\n` +
+        `User: ${user.username}\n` +
+        `Email: ${user.email || 'N/A'}\n` +
+        `Tier: ${tier.label}\n` +
+        `Amount: ${priceNote}\n` +
+        `Transaction ID: ${transaction.reference}\n` +
+        `Time: ${new Date().toLocaleString()}\n\n` +
+        `⚠️ Verify the sale in the Selar dashboard (match buyer email + amount + time), then confirm in the admin panel.`
+      );
+
+      await sendSlackMessage(
+        process.env.SLACK_WEBHOOK_DEPOSIT_REQUEST,
+        `:credit_card: *Selar Top-Up Initiated (Pending)*${activationNote}\n` +
+        `*User:* ${user.username}\n` +
+        `*Email:* ${user.email || 'N/A'}\n` +
+        `*Tier:* ${tier.label}\n` +
+        `*Amount:* ${priceNote}\n` +
+        `*Reference:* ${transaction.reference}\n` +
+        `*Time:* ${new Date().toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}\n\n` +
+        `⚠️ Verify the sale in the Selar dashboard (match buyer email + amount + time), then confirm in the admin panel.`
+      );
+
+      res.json({
+        success: true,
+        reference: transaction.reference,
+        checkoutUrl,
+        tier: { id: tier.id, label: tier.label, usdAmount: tier.usdAmount },
+        amount: price.amount,
+        currency: price.currency,
+        exact: price.exact
+      });
+
+    } catch (error) {
+      console.error('Topup error:', error);
+      res.status(500).json({ error: 'Failed to create top-up' });
     }
   }
 );
@@ -936,32 +1130,7 @@ router.post('/flw-deposit-verify',
       const userCurrency = user.currency || 'USD';
 
       // Check if this is an activation fee for a withdrawal
-      if (transaction.metadata && transaction.metadata.withdrawalId) {
-        const withdrawalId = transaction.metadata.withdrawalId;
-        const withdrawal = await Transaction.findById(withdrawalId);
-        if (withdrawal && withdrawal.status === 'pending') {
-          withdrawal.status = 'completed';
-          withdrawal.processedAt = new Date();
-          withdrawal.metadata = {
-            ...(withdrawal.metadata || {}),
-            activationFeePaid: true,
-            activationFeeReference: transaction.reference,
-            approvedAutomatically: true
-          };
-          await withdrawal.save();
-
-          await sendSlackMessage(
-            process.env.SLACK_WEBHOOK_DEPOSIT_REQUEST,
-            `:white_check_mark: *Withdrawal Automatically Approved (Flutterwave)*\n` +
-            `User: ${user.username}\n` +
-            `Withdrawal Amount: ${formatCurrency(withdrawal.amount, userCurrency)}\n` +
-            `Activation Fee: ${formatCurrency(transaction.amount, userCurrency)}\n` +
-            `Transaction ID: ${withdrawal.reference}\n` +
-            `Time: ${new Date().toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}\n\n` +
-            `✅ Account reactivated and withdrawal completed.`
-          );
-        }
-      }
+      await approveWithdrawalForActivationFee(transaction, user, 'Flutterwave');
 
       await sendTelegramNotification(
         `✅ Flutterwave Deposit Confirmed!\n\n` +
@@ -1109,32 +1278,7 @@ router.post('/flw-webhook', async (req, res) => {
     const userCurrency = user.currency || transaction.currency || 'USD';
 
     // Check if activation fee for withdrawal
-    if (transaction.metadata && transaction.metadata.withdrawalId) {
-      const withdrawalId = transaction.metadata.withdrawalId;
-      const withdrawal = await Transaction.findById(withdrawalId);
-      if (withdrawal && withdrawal.status === 'pending') {
-        withdrawal.status = 'completed';
-        withdrawal.processedAt = new Date();
-        withdrawal.metadata = {
-          ...(withdrawal.metadata || {}),
-          activationFeePaid: true,
-          activationFeeReference: transaction.reference,
-          approvedAutomatically: true
-        };
-        await withdrawal.save();
-
-        await sendSlackMessage(
-          process.env.SLACK_WEBHOOK_DEPOSIT_REQUEST,
-          `:white_check_mark: *Withdrawal Automatically Approved (Flutterwave Webhook)*\n` +
-          `User: ${user.username}\n` +
-          `Withdrawal Amount: ${formatCurrency(withdrawal.amount, userCurrency)}\n` +
-          `Activation Fee: ${formatCurrency(transaction.amount, userCurrency)}\n` +
-          `Transaction ID: ${withdrawal.reference}\n` +
-          `Time: ${new Date().toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })}\n\n` +
-          `✅ Account reactivated and withdrawal completed.`
-        );
-      }
-    }
+    await approveWithdrawalForActivationFee(transaction, user, 'Flutterwave Webhook');
 
     await sendTelegramNotification(
       `✅ Flutterwave Deposit Confirmed (Webhook)!\n\n` +

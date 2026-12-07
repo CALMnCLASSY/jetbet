@@ -1,7 +1,7 @@
 /**
  * Crypto (USDT) Deposit Modal
  * Shared module — injects its own DOM/CSS (cd- prefix).
- * Exports window.openCryptoDepositModal({ presetAmount, lockAmount, onSuccess })
+ * Exports window.openCryptoDepositModal({ presetAmount, lockAmount, withdrawalId, onSuccess })
  */
 (function () {
     const QR_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js';
@@ -95,6 +95,7 @@
         options: null,
         network: 'trc20',
         lockAmount: false,
+        withdrawalId: null,
         onSuccess: null,
         submitting: false,
         qrLoaded: false,
@@ -289,7 +290,7 @@
                     'Authorization': `Bearer ${token}`,
                     'Content-Type': 'application/json'
                 },
-                body: JSON.stringify({ amount, network: net.id, txHash })
+                body: JSON.stringify({ amount, network: net.id, txHash, withdrawalId: state.withdrawalId || undefined })
             });
             const data = await res.json();
             if (!res.ok || !data.success) {
@@ -331,6 +332,7 @@
         ensureDom();
         state.presetAmount = opts.presetAmount != null ? parseFloat(opts.presetAmount) : null;
         state.lockAmount = !!opts.lockAmount;
+        state.withdrawalId = opts.withdrawalId || null;
         state.onSuccess = opts.onSuccess || null;
         state.network = 'trc20';
         state.submitting = false;
