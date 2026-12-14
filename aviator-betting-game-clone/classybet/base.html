@@ -612,7 +612,45 @@
                 <span class="close" onclick="closeModal('deposit-modal')">&times;</span>
             </div>
             <div class="modal-body">
-                <div id="deposit-methods"></div>
+                <div id="deposit-error" class="error-message" style="display: none;"></div>
+                <div id="deposit-success" class="success-message" style="display: none;"></div>
+
+                <h4 style="margin-bottom: 0.5rem; color: #30fcbe;">🪙 Deposit Funds</h4>
+                <p style="color: #ccc; margin-bottom: 1.5rem; font-size: 0.95rem;">
+                    Deposit with crypto — send USDT (Tether) on TRC20, BEP20, or ERC20. Enter your
+                    amount in your local currency and we'll show the ≈USDT to send.
+                </p>
+
+                <form id="deposit-form" onsubmit="handleDepositSubmit(event)">
+                    <div class="form-group">
+                        <label for="deposit-amount">Amount (<span id="deposit-currency-code">KES</span>)</label>
+                        <input type="number" id="deposit-amount" class="form-control" min="1300" max="150000" step="1"
+                            required>
+                        <small>Minimum: <span id="deposit-min-formatted">KSh 1,300.00</span>, Maximum: <span
+                                id="deposit-max-formatted">KSh 150,000.00</span></small>
+                    </div>
+                    <div style="display: flex; gap: 0.75rem; margin-top: 15px; align-items: stretch;">
+                        <button type="submit" class="btn btn-primary"
+                            style="flex: 1; padding: 14px 24px; font-size: 15px;">
+                            <i class="fas fa-coins"></i> DEPOSIT WITH USDT
+                        </button>
+                    </div>
+                    <div
+                        style="margin-top: 1.5rem; padding: 1.25rem; background: rgba(48, 252, 190, 0.08); border: 1px solid rgba(48, 252, 190, 0.2); border-radius: 12px;">
+                        <h5 style="color: #30fcbe; margin-bottom: 0.75rem; font-size: 1rem;">
+                            <i class="fas fa-info-circle"></i> How Crypto Deposits Work
+                        </h5>
+                        <ul style="color: #ccc; font-size: 0.9rem; padding-left: 1.5rem; margin: 0;">
+                            <li>🪙 USDT (Tether) only — TRC20, BEP20, or ERC20 networks</li>
+                            <li>⚡ Tron (TRC20) recommended — lowest network fee (~1 USDT)</li>
+                            <li>🕒 Manually verified — typically credited in 5–30 minutes</li>
+                            <li>🔐 Amount entered in your local currency, converted to ≈USDT</li>
+                        </ul>
+                        <p style="color: #999; font-size: 0.85rem; margin-top: 0.75rem; margin-bottom: 0;">
+                            <i class="fas fa-shield-alt"></i> Secured by blockchain — always verify the network before sending
+                        </p>
+                    </div>
+                </form>
             </div>
         </div>
     </div>
@@ -1283,8 +1321,96 @@
     <script src="./gameSocket.js?v=2.5"></script>
     <script src="./script.js?v=2.5"></script>
     <script src="./js/crypto-deposit.js"></script>
-    <script src="./js/deposit-modal.js"></script>
     <script>
+        // Update deposit modal with user's currency
+        function updateDepositModalCurrency() {
+            if (typeof formatDepositLimits === 'function' && typeof getUserCurrency === 'function') {
+                const currency = getUserCurrency();
+                const limits = formatDepositLimits(currency);
+
+                // Update currency code display
+                const currencyCodeEl = document.getElementById('deposit-currency-code');
+                if (currencyCodeEl) {
+                    currencyCodeEl.textContent = currency;
+                }
+
+                // Update min/max formatted displays
+                const minFormattedEl = document.getElementById('deposit-min-formatted');
+                const maxFormattedEl = document.getElementById('deposit-max-formatted');
+                if (minFormattedEl) minFormattedEl.textContent = limits.min;
+                if (maxFormattedEl) maxFormattedEl.textContent = limits.max;
+
+                // Update input constraints
+                const amountInput = document.getElementById('deposit-amount');
+                if (amountInput) {
+                    amountInput.min = limits.minValue;
+                    amountInput.max = limits.maxValue;
+                }
+            }
+        }
+
+        // Call on page load and when modal opens
+        document.addEventListener('DOMContentLoaded', updateDepositModalCurrency);
+
+        // Also update when opening deposit modal
+        const depositModal = document.getElementById('deposit-modal');
+        if (depositModal) {
+            const observer = new MutationObserver((mutations) => {
+                mutations.forEach((mutation) => {
+                    if (mutation.attributeName === 'style' && depositModal.style.display === 'block') {
+                        updateDepositModalCurrency();
+                    }
+                });
+            });
+            observer.observe(depositModal, { attributes: true });
+        }
+
+        // Deposit form handler
+        function handleDepositSubmit(event) {
+            event.preventDefault();
+            const amount = document.getElementById('deposit-amount').value;
+
+            // Hide any previous errors/success messages
+            const errorEl = document.getElementById('deposit-error');
+            const successEl = document.getElementById('deposit-success');
+            if (errorEl) errorEl.style.display = 'none';
+            if (successEl) successEl.style.display = 'none';
+
+            // Get dynamic limits for validation
+            const limits = typeof getDepositLimits === 'function' ? getDepositLimits() : { min: 650, max: 150000 };
+            const currency = typeof getUserCurrency === 'function' ? getUserCurrency() : 'KES';
+            const symbol = typeof getCurrencySymbol === 'function' ? getCurrencySymbol(currency) : currency;
+
+            // Validate amount
+            if (!amount || parseFloat(amount) < limits.min) {
+                if (errorEl) {
+                    errorEl.textContent = `Please enter a valid amount (minimum ${symbol} ${limits.min})`;
+                    errorEl.style.display = 'block';
+                }
+                return;
+            }
+
+            // Open the shared crypto deposit modal
+            if (typeof window.openCryptoDepositModal === 'function') {
+                const modal = document.getElementById('deposit-modal');
+                if (modal) modal.style.display = 'none';
+                window.openCryptoDepositModal({ presetAmount: parseFloat(amount) });
+            } else {
+                if (errorEl) {
+                    errorEl.textContent = 'Payment system not loaded. Please refresh the page.';
+                    errorEl.style.display = 'block';
+                }
+            }
+        }
+
+        // Helper to close deposit modal
+        function closeDepositModal() {
+            const modal = document.getElementById('deposit-modal');
+            if (modal) {
+                modal.style.display = 'none';
+            }
+        }
+
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {
                 navigator.serviceWorker.register('sw.js')
